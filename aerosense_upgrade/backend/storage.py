@@ -1,26 +1,24 @@
 """SQLite persistence for AeroSense telemetry observations.
 
 The database location is configurable with AEROSENSE_DB_PATH. For Streamlit
-Community Cloud, the default is a writable per-user temporary directory.
-Use a persistent mounted volume or external database for durable production
-history; ephemeral deployment filesystems may be reset on restart/redeploy.
+Community Cloud, the default is a writable temporary directory. For durable
+history, configure a persistent mounted volume or use an external database.
 """
 from __future__ import annotations
 
 import os
 import sqlite3
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import pandas as pd
 
 
 def _default_db_path() -> Path:
-    # Keep the database out of the source checkout, which may be read-only.
-    # Streamlit Community Cloud supports writing to the app's temporary
-    # filesystem, but that filesystem is not durable across all restarts.
-    base = Path(tempfile.gettempdir()) / "aerosense"
-    return base / "aerosense.db"
+    # Keep mutable application data out of the source checkout.
+    return Path(tempfile.gettempdir()) / "aerosense" / "aerosense.db"
 
 
 def _database_path() -> Path:
@@ -33,16 +31,25 @@ def _database_path() -> Path:
 DB_PATH = _database_path()
 
 
-def _connect() -> sqlite3.Connection:
-    """Open a conservative SQLite connection compatible with hosted filesystems."""
-    path = _database_path()
-    conn = sqlite3.connect(str(path), timeout=30)
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
+    """Open and reliably close a conservative SQLite connection.
+
+    WAL is deliberately not enabled: some hosted or mounted filesystems do
+    not support SQLite's journal-mode transition and can fail during startup.
+    """
+    conn = sqlite3.connect(str(_database_path()), timeout=30)
     conn.row_factory = sqlite3.Row
-    # Do not force WAL mode: some mounted/hosted filesystems reject the
-    # journal-mode transition, causing app startup to fail.
     conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -97,11 +104,7 @@ def load_history(limit: int = 200) -> pd.DataFrame:
     safe_limit = max(1, min(int(limit), 10000))
     with _connect() as conn:
         return pd.read_sql_query(
-            """
-            SELECT * FROM observations
-            ORDER BY id DESC
-            LIMIT ?
-            """,
+            "SELECT * FROM observations ORDER BY id DESC LIMIT ?",
             conn,
             params=(safe_limit,),
         )
