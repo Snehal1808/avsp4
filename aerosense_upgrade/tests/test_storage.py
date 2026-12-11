@@ -5,6 +5,7 @@ from backend import storage
 
 def test_sqlite_storage_round_trip(tmp_path, monkeypatch):
     db_path = tmp_path / "nested" / "aerosense.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(storage, "_database_path", lambda: db_path)
 
     storage.init_db()
@@ -28,6 +29,7 @@ def test_sqlite_storage_round_trip(tmp_path, monkeypatch):
     )
 
     storage.save_observations(sample)
+    storage.init_db()  # Initialization must be safe to repeat.
 
     history = storage.load_history(limit=10)
     alerts = storage.load_alerts(limit=10)
